@@ -2,10 +2,18 @@
 
 import { useMemo, useState } from "react";
 
-const scenarios = [
-  { id: "online", label: "オンライン攻撃", rate: 10, note: "レート制限あり（10回/秒）" },
-  { id: "slow", label: "低速KDFの流出", rate: 100_000, note: "Argon2id / bcrypt 等（10万回/秒）" },
-  { id: "fast", label: "高速ハッシュの流出", rate: 100_000_000_000, note: "高速GPU想定（1,000億回/秒）" },
+const hashTypes = [
+  { id: "ntlm", label: "NTLM", detail: "高速・saltなし" },
+  { id: "sha256", label: "SHA-256", detail: "高速ハッシュ" },
+  { id: "bcrypt", label: "bcrypt cost 10", detail: "低速・反復あり" },
+  { id: "argon2", label: "Argon2id", detail: "OWASP最小設定" },
+] as const;
+
+const devices = [
+  { id: "intel", name: "Intel Core i9-14900K", kind: "デスクトップCPU", rates: { ntlm: 8e9, sha256: 6.5e8, bcrypt: 1e3, argon2: 250 }, evidence: "同世代CPU資料からの概算", confidence: "推計" },
+  { id: "rtx4090", name: "NVIDIA RTX 4090 × 1", kind: "ハイエンドGPU", rates: { ntlm: 271.9e9, sha256: 22.1384e9, bcrypt: 7e3, argon2: 1200 }, evidence: "Hashcat v7実測を中心に採用", confidence: "実測＋推計" },
+  { id: "rig8", name: "NVIDIA RTX 4090 × 8", kind: "専用GPUリグ", rates: { ntlm: 1.9939e12, sha256: 177.1e9, bcrypt: 56e3, argon2: 8600 }, evidence: "NTLM実測・他は線形近似", confidence: "実測＋推計" },
+  { id: "frontier", name: "Frontier規模（37,632 GPU）", kind: "スーパーコンピューター級", rates: { ntlm: 3.95e15, sha256: 3.95e14, bcrypt: 2.63e9, argon2: 26.3e6 }, evidence: "MI250X数×70%効率の理論外挿", confidence: "理論推計" },
 ] as const;
 
 const units = [
@@ -43,18 +51,20 @@ const common = new Set(["password", "password1", "123456", "12345678", "qwerty",
 export default function Home() {
   const [password, setPassword] = useState("Correct-Horse-47!");
   const [visible, setVisible] = useState(false);
-  const [scenario, setScenario] = useState<(typeof scenarios)[number]["id"]>("fast");
+  const [deviceId, setDeviceId] = useState<(typeof devices)[number]["id"]>("rtx4090");
+  const [hashId, setHashId] = useState<(typeof hashTypes)[number]["id"]>("ntlm");
 
   const estimate = useMemo(() => {
     const chars = Array.from(password);
     const { size, labels } = classCount(password);
-    const rate = scenarios.find((item) => item.id === scenario)!.rate;
+    const device = devices.find((item) => item.id === deviceId)!;
+    const rate = device.rates[hashId];
     const combinations = Math.pow(size, chars.length);
     const averageSeconds = combinations / rate / 2;
     const bits = chars.length * Math.log2(size);
     const isCommon = common.has(password.toLowerCase());
-    return { length: chars.length, size, labels, averageSeconds: isCommon ? 0.1 / rate : averageSeconds, bits, isCommon };
-  }, [password, scenario]);
+    return { length: chars.length, size, labels, rate, device, averageSeconds: isCommon ? 0.1 / rate : averageSeconds, bits, isCommon };
+  }, [password, deviceId, hashId]);
 
   const strength = Math.max(2, Math.min(100, (Math.log10(Math.max(estimate.averageSeconds, 0.001)) + 4) * 6));
 
@@ -78,18 +88,18 @@ export default function Home() {
               <button className="reveal" onClick={() => setVisible(!visible)} aria-label={visible ? "パスワードを隠す" : "パスワードを表示する"}>{visible ? "隠す" : "表示"}</button>
             </div>
             <p className="privacy" id="privacy"><span>●</span> 完全ローカル計算・通信なし</p>
-            <fieldset>
-              <legend>攻撃シナリオ</legend>
-              <div className="scenarioGrid">
-                {scenarios.map((item) => <button key={item.id} className={scenario === item.id ? "scenario active" : "scenario"} onClick={() => setScenario(item.id)} aria-pressed={scenario === item.id}><strong>{item.label}</strong><small>{item.note}</small></button>)}
-              </div>
-            </fieldset>
+            <div className="selectors">
+              <label>攻撃端末<select value={deviceId} onChange={(e) => setDeviceId(e.target.value as typeof deviceId)}>{devices.map((device) => <option key={device.id} value={device.id}>{device.name}</option>)}</select></label>
+              <label>漏えいしたハッシュ形式<select value={hashId} onChange={(e) => setHashId(e.target.value as typeof hashId)}>{hashTypes.map((hash) => <option key={hash.id} value={hash.id}>{hash.label} — {hash.detail}</option>)}</select></label>
+            </div>
+            <div className="deviceNote"><span>{estimate.device.confidence}</span><p><strong>{estimate.device.kind}</strong>{estimate.device.evidence}</p></div>
           </div>
 
           <div className="resultPanel" aria-live="polite">
-            <p className="resultLabel">平均解読時間の推定</p>
+            <p className="resultLabel">{estimate.device.name} × {hashTypes.find((hash) => hash.id === hashId)!.label}</p>
             <div className="resultValue">{password ? formatDuration(estimate.averageSeconds) : "—"}</div>
             <div className="meter"><span style={{ width: `${password ? strength : 0}%` }} /></div>
+            <p className="rate">試行速度 <strong>{estimate.rate.toLocaleString("ja-JP", { maximumSignificantDigits: 4 })}</strong> 回/秒</p>
             {estimate.isCommon && <p className="warning">よく使われるパスワードは、総当たりより先に辞書攻撃で推測されます。</p>}
             <div className="stats">
               <div><span>文字数</span><strong>{estimate.length}</strong></div>
@@ -104,14 +114,15 @@ export default function Home() {
       <section className="comparison" id="method">
         <div className="sectionHead"><span>01 / ATTACK SURFACE</span><h2>同じ文字列でも、<br />保管方法で桁が変わる。</h2></div>
         <div className="cards">
-          {scenarios.map((item, index) => {
-            const seconds = Math.pow(estimate.size, estimate.length) / item.rate / 2;
-            return <article className="attackCard" key={item.id}><span className="cardNo">0{index + 1}</span><p>{item.label}</p><strong>{password ? formatDuration(estimate.isCommon ? .1 / item.rate : seconds) : "—"}</strong><small>{item.rate.toLocaleString("ja-JP")} guesses / sec</small></article>;
+          {devices.map((device, index) => {
+            const rate = device.rates[hashId];
+            const seconds = Math.pow(estimate.size, estimate.length) / rate / 2;
+            return <article className="attackCard" key={device.id}><span className="cardNo">0{index + 1} · {device.confidence}</span><p>{device.name}</p><strong>{password ? formatDuration(estimate.isCommon ? .1 / rate : seconds) : "—"}</strong><small>{rate.toLocaleString("ja-JP", { maximumSignificantDigits: 4 })} guesses / sec</small></article>;
           })}
         </div>
         <div className="formula">
           <div><span className="formulaLabel">MODEL</span><code>平均時間 = 文字集合<sup>文字数</sup> ÷ 試行速度 ÷ 2</code></div>
-          <p>全候補が同じ確率のランダムな文字列だと仮定した総当たりモデルです。人が作った語句・使い回し・規則的な置換は、辞書攻撃やルール攻撃でもっと早く推測されます。</p>
+          <p>選択したハッシュ形式の端末別速度を使う総当たりモデルです。実測のない組み合わせはベンチマーク比と並列効率から外挿。人が作った語句は辞書攻撃でもっと早く推測されます。</p>
         </div>
       </section>
 
@@ -127,11 +138,13 @@ export default function Home() {
       <section className="sources" id="sources">
         <div className="sectionHead"><span>03 / SOURCES & LIMITS</span><h2>数字の根拠と、<br />この推定の限界。</h2></div>
         <div className="sourceGrid">
-          <div className="sourceCopy"><p>試行速度は説明用の代表値です。実際はハッシュ方式、設定、GPU台数、漏えい状況、攻撃者の辞書によって大幅に変わります。表示値は安全性の保証ではありません。</p><p>高速ハッシュの代表値は、HashcatによるRTX 4090のNTLM実測（約2,719億回/秒）より控えめな1,000億回/秒を採用。低速KDFは方式・設定差が極端なため、比較用の仮定値です。</p></div>
+          <div className="sourceCopy"><p>端末とハッシュ形式の組み合わせごとに速度を変えています。RTX 4090のNTLM・SHA-256、8枚構成のNTLMは公開実測値。Intel CPU、Argon2id、スーパーコンピューター級は明示的な推計です。</p><p>Frontier規模は実際に同機がパスワード解析へ使われたという意味ではありません。公式の37,632基というGPU数に、並列効率70%と保守的な単体性能を掛けた思考実験です。</p></div>
           <ol>
             <li><a href="https://pages.nist.gov/800-63-4/sp800-63b.html" target="_blank" rel="noreferrer"><span>NIST SP 800-63B-4</span><small>長さ、ブロックリスト、レート制限</small></a></li>
             <li><a href="https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html" target="_blank" rel="noreferrer"><span>OWASP Password Storage</span><small>Argon2id・salt・work factor</small></a></li>
             <li><a href="https://hashcat.net/forum/showthread.php?tid=13338" target="_blank" rel="noreferrer"><span>Hashcat RTX 4090 benchmark</span><small>オフライン攻撃の実測速度</small></a></li>
+            <li><a href="https://www.openwall.com/presentations/OffensiveCon2024-Password-Cracking/" target="_blank" rel="noreferrer"><span>Openwall: Password Cracking 2024</span><small>RTX 4090 × 8 のNTLM実測</small></a></li>
+            <li><a href="https://www.olcf.ornl.gov/2022/08/17/ornl-celebrates-launch-of-frontier-the-worlds-fastest-supercomputer/" target="_blank" rel="noreferrer"><span>ORNL Frontier architecture</span><small>9,408ノード・37,632 GPU</small></a></li>
           </ol>
         </div>
       </section>

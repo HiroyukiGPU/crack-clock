@@ -4,7 +4,8 @@
 
 ## 特徴
 
-- オンライン攻撃・低速KDF・高速ハッシュの3条件を比較
+- Intel CPU、RTX 4090、8 GPUリグ、Frontier規模の理論値を比較
+- NTLM、SHA-256、bcrypt、Argon2idを切り替えて計算
 - 入力はブラウザ内だけで計算し、送信・保存しない
 - NIST、OWASP、Hashcatベンチマークに基づく前提と限界を明示
 - スマートフォン対応
